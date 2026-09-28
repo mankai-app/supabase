@@ -1,6 +1,6 @@
 # Mankai Supabase
 
-This project manages the database schema for [mankai](https://github.com/nohackjustnoobb/mankai).
+This project manages the database schema for [mankai](https://github.com/mankai-app/mankai).
 
 ## Setup Instructions
 
