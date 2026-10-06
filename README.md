@@ -32,4 +32,9 @@ yarn supabase db push
 
 ### 5. Configure Authentication
 
-Configure your sign-in providers in the Supabase Dashboard.
+Mankai supports OAuth sign-in only.
+
+In the Supabase Dashboard:
+
+1. Enable and configure your OAuth providers under **Authentication > Sign In / Providers**.
+2. Under **Authentication > URL Configuration**, set **Site URL** to `mankai://login-callback`.
