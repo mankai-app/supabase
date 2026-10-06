@@ -1,0 +1,13 @@
+{
+  "name": "mankai-supabase",
+  "version": "1.0.0",
+  "license": "MIT",
+  "devDependencies": {
+    "supabase": "^2.119.0"
+  },
+  "scripts": {
+    "start": "supabase start",
+    "stop": "supabase stop",
+    "test": "psql postgresql://postgres:postgres@127.0.0.1:54322/postgres --file supabase/tests/sync.sql"
+  }
+}
