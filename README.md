@@ -27,7 +27,7 @@ yarn supabase link --project-ref YOUR_PROJECT_REF
 ### 4. Push Database Changes
 
 ```sh
-yarn supabase db push
+yarn supabase db push --remote
 ```
 
 ### 5. Configure Authentication
