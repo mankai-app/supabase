@@ -1,0 +1,24 @@
+{
+  "name": "mankai-supabase",
+  "version": "1.0.0",
+  "license": "MIT",
+  "devDependencies": {
+    "husky": "9.1.7",
+    "lint-staged": "17.6.0",
+    "supabase": "^2.119.0"
+  },
+  "scripts": {
+    "start": "supabase start",
+    "stop": "supabase stop",
+    "test": "psql postgresql://postgres:postgres@127.0.0.1:54322/postgres --file supabase/tests/sync.sql",
+    "postinstall": "husky",
+    "format": "node scripts/format-sql.cjs --write",
+    "format:check": "node scripts/format-sql.cjs --check"
+  },
+  "engines": {
+    "node": ">=22.22.1"
+  },
+  "lint-staged": {
+    "*.sql": "node scripts/format-sql.cjs --write"
+  }
+}
