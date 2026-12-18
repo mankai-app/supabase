@@ -487,7 +487,7 @@ begin
     pg_temp.assert_true (public.fetch_manga_snapshots (jsonb_build_array(key)) = jsonb_build_array(snapshot), 'maximum multibyte snapshot keys round trip');
 end
 $$;
--- Snapshot permissions match sync. Reads preserve requested order and writes share the catalog.
+-- Snapshot permissions match sync. Each account has its own catalog.
 select
   pg_temp.assert_true (not has_function_privilege('anon', 'public.update_manga_snapshots(jsonb)', 'EXECUTE')
     and not has_function_privilege('anon', 'public.fetch_manga_snapshots(jsonb)', 'EXECUTE')
@@ -551,9 +551,17 @@ begin
               perform
                 pg_temp.assert_true (pg_temp.pull () = before_sync, 'snapshot writes do not generate sync revisions');
                 perform
-                  set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000004', true);
+                  set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000001', true);
                   perform
-                    pg_temp.assert_true (public.fetch_manga_snapshots (lookup) = jsonb_build_array(other, replacement, other), 'snapshots shared across accounts');
+                    pg_temp.assert_true (public.fetch_manga_snapshots (lookup) = '[]'::jsonb, 'another account cannot read existing snapshots');
+                    perform
+                      public.update_manga_snapshots (jsonb_build_array(catalog));
+                      perform
+                        pg_temp.assert_true (public.fetch_manga_snapshots (lookup) = jsonb_build_array(catalog), 'another account can write its own snapshot for the same key');
+                        perform
+                          set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000007', true);
+                          perform
+                            pg_temp.assert_true (public.fetch_manga_snapshots (lookup) = jsonb_build_array(other, replacement, other), 'another account cannot overwrite existing snapshots');
 end
 $$;
 -- Fault injection verifies that both item writes and revisions roll back.
@@ -647,7 +655,7 @@ begin
 end
 $$;
 reset role;
--- Auth deletion cascades into account state and entity rows.
+-- Auth deletion cascades into account state, entity rows, and snapshots.
 delete from auth.users
 where id = '00000000-0000-4000-8000-000000000001';
 select
@@ -664,5 +672,20 @@ select
       from private.sync_items
       where
         user_id = '00000000-0000-4000-8000-000000000001'), 'Auth deletion removes items');
+select
+  pg_temp.assert_true (not exists (
+      select
+        1
+      from private.manga_snapshots
+      where
+        user_id = '00000000-0000-4000-8000-000000000001')
+    and exists (
+      select
+        1
+      from private.manga_snapshots
+      where
+        user_id = '00000000-0000-4000-8000-000000000007'
+        and plugin_id = 'catalog'
+        and manga_id = 'manga-1'), 'Auth deletion removes only the deleted account snapshots');
 rollback;
 \echo All sync database checks passed.
