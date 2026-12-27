@@ -431,23 +431,29 @@ $$;
 do $$
 declare
   response jsonb;
-  collection jsonb := '{"operationId":"add-collection","type":"collection","action":"upsert","datetime":30,"key":{"id":"favorites"},"payload":{"name":"Favorites","icon":"star"}}';
+  collection jsonb := '{"operationId":"add-collection","type":"collection","action":"upsert","datetime":30,"key":{"id":"favorites"},"payload":{"name":"Favorites","icon":"star","color":"#ff5500","isPrivate":true}}';
+  minimal_collection jsonb := '{"operationId":"minimal-collection","type":"collection","action":"upsert","datetime":30,"key":{"id":"minimal"},"payload":{}}';
+  partial_collection jsonb := jsonb_build_object('operationId', 'partial-collection', 'type', 'collection', 'action', 'upsert', 'datetime', 30, 'key', jsonb_build_object('id', 'partial'), 'payload', jsonb_build_object('color', repeat('x', 64), 'isPrivate', false));
+  empty_color_collection jsonb := '{"operationId":"empty-color-collection","type":"collection","action":"upsert","datetime":30,"key":{"id":"empty-color"},"payload":{"color":""}}';
   saved jsonb := '{"operationId":"favorite","type":"savedManga","action":"upsert","datetime":30,"key":{"pluginId":"source","mangaId":"favorite"},"payload":{"updates":true,"latestChapter":{"id":"chapter"},"collectionId":"favorites"}}';
   ungrouped jsonb := saved #- '{payload,collectionId}';
 begin
-  response := pg_temp.pull (jsonb_build_array(collection, saved, jsonb_set(ungrouped, '{key,mangaId}', '"ungrouped"')), pg_temp.pull () ->> 'nextCursor');
+  response := pg_temp.pull (jsonb_build_array(collection, saved, jsonb_set(ungrouped, '{key,mangaId}', '"ungrouped"'), minimal_collection, partial_collection, empty_color_collection), pg_temp.pull () ->> 'nextCursor');
   perform
     pg_temp.assert_true (response #> '{changes,0,key}' = '{"id":"favorites"}'::jsonb
       and response #> '{changes,0,payload}' = collection -> 'payload'
       and response #> '{changes,1,payload}' = saved -> 'payload'
-      and response #> '{changes,2,payload,collectionId}' = 'null'::jsonb, 'collection keys and saved manga memberships round trip');
-  response := pg_temp.pull (jsonb_build_array(collection || '{"key":{"id":"favorites","pluginId":"source"}}', jsonb_set(collection, '{payload,name}', to_jsonb (repeat('x', 1025))), jsonb_set(collection, '{payload,icon}', to_jsonb (repeat('x', 16385))), jsonb_set(saved, '{payload,collectionId}', '""'), jsonb_set(saved, '{payload,collectionId}', 'true'), jsonb_set(saved, '{payload,collectionId}', to_jsonb (repeat('🌸', 257)))));
+      and response #> '{changes,2,payload,collectionId}' = 'null'::jsonb
+      and response #> '{changes,3,payload}' = '{}'::jsonb
+      and response #> '{changes,4,payload}' = partial_collection -> 'payload'
+      and response #> '{changes,5,payload}' = empty_color_collection -> 'payload', 'collection keys, optional metadata, and saved manga memberships round trip');
+  response := pg_temp.pull (jsonb_build_array(collection || '{"key":{}}', collection || '{"key":{"id":""}}', collection || '{"key":{"id":"favorites","pluginId":"source"}}', collection || '{"payload":null}', jsonb_set(collection, '{payload,extra}', 'true'), jsonb_set(collection, '{payload,name}', 'null'), jsonb_set(collection, '{payload,icon}', 'null'), jsonb_set(collection, '{payload,color}', 'null'), jsonb_set(collection, '{payload,isPrivate}', 'null'), jsonb_set(collection, '{payload,name}', to_jsonb (repeat('x', 1025))), jsonb_set(collection, '{payload,icon}', to_jsonb (repeat('x', 16385))), jsonb_set(collection, '{payload,color}', to_jsonb (repeat('x', 65))), jsonb_set(collection, '{payload,color}', to_jsonb (repeat('🌸', 33))), jsonb_set(collection, '{payload,color}', '123'), jsonb_set(collection, '{payload,isPrivate}', '"true"'), jsonb_set(collection, '{payload,isPrivate}', '1'), jsonb_set(saved, '{payload,collectionId}', '""'), jsonb_set(saved, '{payload,collectionId}', 'true'), jsonb_set(saved, '{payload,collectionId}', to_jsonb (repeat('🌸', 257)))));
   perform
     pg_temp.assert_true (not exists (
         select
         from jsonb_array_elements(response -> 'results') entry
       where
-        entry ->> 'status' <> 'invalid'), 'collection keys, membership, and string bounds are validated');
+        entry ->> 'status' <> 'invalid'), 'collection keys, optional fields, membership, and string bounds are validated');
   response := pg_temp.pull (jsonb_build_array((collection || '{"action":"delete"}') - 'payload', collection, jsonb_set(ungrouped || '{"datetime":31}', '{payload,collectionId}', 'null'), ungrouped), pg_temp.pull () ->> 'nextCursor');
   perform
     pg_temp.assert_true (response #>> '{changes,0,action}' = 'delete'
