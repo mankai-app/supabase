@@ -10,7 +10,9 @@ values
   ('00000000-0000-4000-8000-000000000004'),
   ('00000000-0000-4000-8000-000000000005'),
   ('00000000-0000-4000-8000-000000000006'),
-  ('00000000-0000-4000-8000-000000000007');
+  ('00000000-0000-4000-8000-000000000007'),
+  ('00000000-0000-4000-8000-000000000008'),
+  ('00000000-0000-4000-8000-000000000009');
 create function pg_temp.assert_true (condition boolean, label text)
   returns void
   language plpgsql
@@ -27,6 +29,34 @@ create function pg_temp.progress (id text, timestamp_ms bigint, manga text defau
   as $$
   select
     jsonb_build_object('operationId', id, 'type', 'progress', 'action', 'upsert', 'datetime', timestamp_ms, 'key', jsonb_build_object('pluginId', 'source', 'mangaId', manga), 'payload', jsonb_build_object('chapterId', 'chapter', 'chapterTitle', null, 'page', timestamp_ms));
+$$;
+create function pg_temp.reading_time_upsert (id text, timestamp_ms bigint, duration bigint, hour_val bigint default 497000, manga text default 'manga')
+  returns jsonb
+  language sql
+  as $$
+  select
+    jsonb_build_object('operationId', id, 'type', 'readingTime', 'action', 'upsert', 'datetime', timestamp_ms, 'key', jsonb_build_object('pluginId', 'source', 'mangaId', manga, 'hour', hour_val), 'payload', jsonb_build_object('duration', duration));
+$$;
+create function pg_temp.reading_time_add (id text, timestamp_ms bigint, duration bigint, hour_val bigint default 497000, manga text default 'manga')
+  returns jsonb
+  language sql
+  as $$
+  select
+    jsonb_build_object('operationId', id, 'type', 'readingTime', 'action', 'add', 'datetime', timestamp_ms, 'key', jsonb_build_object('pluginId', 'source', 'mangaId', manga, 'hour', hour_val), 'payload', jsonb_build_object('duration', duration));
+$$;
+create function pg_temp.reading_time_delete (id text, timestamp_ms bigint, hour_val bigint default 497000, manga text default 'manga')
+  returns jsonb
+  language sql
+  as $$
+  select
+    jsonb_build_object('operationId', id, 'type', 'readingTime', 'action', 'delete', 'datetime', timestamp_ms, 'key', jsonb_build_object('pluginId', 'source', 'mangaId', manga, 'hour', hour_val));
+$$;
+create function pg_temp.reading_time_clear (id text, timestamp_ms bigint)
+  returns jsonb
+  language sql
+  as $$
+  select
+    jsonb_build_object('operationId', id, 'type', 'readingTime', 'action', 'clear', 'datetime', timestamp_ms);
 $$;
 create function pg_temp.pull (mutations jsonb default '[]', cursor text default null, page_limit integer default 100)
   returns jsonb
@@ -612,6 +642,167 @@ end
 $$;
 reset role;
 drop trigger sync_test_failure on private.sync_items;
+-- readingTime supports upsert, delta add, delete, clear, validation, and account isolation.
+set local role authenticated;
+select
+  set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000008', true);
+do $$
+declare
+  response jsonb;
+  cursor text;
+  base jsonb := pg_temp.reading_time_upsert ('valid', 1, 60);
+  invalid jsonb;
+  entry jsonb;
+begin
+  response := pg_temp.pull (jsonb_build_array(pg_temp.reading_time_upsert ('hour-1', 10, 120, 497000), pg_temp.reading_time_upsert ('hour-2', 10, 45, 497001)));
+  perform
+    pg_temp.assert_true (response #>> '{results,0,status}' = 'applied'
+      and response #>> '{results,1,status}' = 'applied'
+      and response -> 'changes' = '[{"type":"readingTime","action":"upsert","revision":"1","datetime":10,"key":{"pluginId":"source","mangaId":"manga","hour":497000},"payload":{"duration":120}},{"type":"readingTime","action":"upsert","revision":"2","datetime":10,"key":{"pluginId":"source","mangaId":"manga","hour":497001},"payload":{"duration":45}}]'::jsonb, 'readingTime upserts isolate by hour');
+  cursor := response ->> 'nextCursor';
+  perform
+    set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000009', true);
+  perform
+    pg_temp.assert_true (pg_temp.pull () -> 'changes' = '[]'::jsonb, 'readingTime rows are isolated by account');
+  perform
+    set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000008', true);
+  response := pg_temp.pull (jsonb_build_array(pg_temp.reading_time_upsert ('older', 5, 999, 497000), pg_temp.reading_time_upsert ('equal', 10, 999, 497000), pg_temp.reading_time_upsert ('newer', 15, 300, 497000)), cursor);
+  perform
+    pg_temp.assert_true (response #>> '{results,0,status}' = 'ignored'
+      and response #>> '{results,1,status}' = 'ignored'
+      and response #>> '{results,2,status}' = 'applied'
+      and response #>> '{results,0,current,payload,duration}' = '120'
+      and response #>> '{changes,0,revision}' = '3'
+      and response #>> '{changes,0,payload,duration}' = '300', 'readingTime LWW conflict resolution');
+  cursor := response ->> 'nextCursor';
+  response := pg_temp.pull (jsonb_build_array(pg_temp.reading_time_delete ('delete-tie', 15, 497000), pg_temp.reading_time_delete ('delete-dup', 15, 497000), pg_temp.reading_time_upsert ('upsert-tie', 15, 500, 497000)), cursor);
+  perform
+    pg_temp.assert_true (response #>> '{results,0,status}' = 'applied'
+      and response #>> '{results,1,status}' = 'ignored'
+      and response #>> '{results,2,status}' = 'ignored'
+      and response #>> '{results,2,current,action}' = 'delete'
+      and response #>> '{changes,0,action}' = 'delete'
+      and not (response #> '{changes,0}' ? 'payload'), 'readingTime delete wins ties and emits tombstone');
+  cursor := response ->> 'nextCursor';
+  response := pg_temp.pull (jsonb_build_array(pg_temp.reading_time_upsert ('restore', 16, 60, 497000)), cursor);
+  perform
+    pg_temp.assert_true (response #>> '{results,0,status}' = 'applied'
+      and response #>> '{changes,0,revision}' = '5'
+      and response #>> '{changes,0,payload,duration}' = '60', 'readingTime newer upsert restores');
+  -- Delta add combines across devices, preserves max datetime, and respects tombstones.
+  response := pg_temp.pull (jsonb_build_array(pg_temp.reading_time_add ('device-a', 20, 100, 497010), pg_temp.reading_time_add ('device-b-older', 10, 50, 497010), pg_temp.reading_time_add ('device-c-equal', 20, 25, 497010), pg_temp.reading_time_add ('device-d-newer', 30, 15, 497010)), response ->> 'nextCursor');
+  perform
+    pg_temp.assert_true (response #>> '{results,0,status}' = 'applied'
+      and response #>> '{results,1,status}' = 'applied'
+      and response #>> '{results,2,status}' = 'applied'
+      and response #>> '{results,3,status}' = 'applied'
+      and response #>> '{changes,0,action}' = 'upsert'
+      and response #>> '{changes,0,datetime}' = '30'
+      and response #>> '{changes,0,payload,duration}' = '190', 'readingTime delta add accumulates and preserves max datetime');
+  response := pg_temp.pull (jsonb_build_array(pg_temp.reading_time_add ('offline-device', 5, 10, 497010)), response ->> 'nextCursor');
+  perform
+    pg_temp.assert_true (response #>> '{results,0,status}' = 'applied'
+      and response #>> '{changes,0,datetime}' = '30'
+      and response #>> '{changes,0,payload,duration}' = '200', 'readingTime older delta in subsequent sync adds and keeps newer datetime');
+  response := pg_temp.pull (jsonb_build_array(pg_temp.reading_time_upsert ('stale-upsert', 25, 1, 497010), pg_temp.reading_time_upsert ('newer-upsert', 40, 500, 497010), pg_temp.reading_time_add ('delta-after-upsert', 35, 25, 497010)), response ->> 'nextCursor');
+  perform
+    pg_temp.assert_true (response #>> '{results,0,status}' = 'ignored'
+      and response #>> '{results,1,status}' = 'applied'
+      and response #>> '{results,2,status}' = 'applied'
+      and response #>> '{results,0,current,payload,duration}' = '200'
+      and response #>> '{changes,0,datetime}' = '40'
+      and response #>> '{changes,0,payload,duration}' = '525', 'readingTime upsert and add interact correctly');
+  response := pg_temp.pull (jsonb_build_array(pg_temp.reading_time_delete ('del', 40, 497010), pg_temp.reading_time_add ('stale-delta', 39, 10, 497010), pg_temp.reading_time_add ('equal-delta', 40, 10, 497010), pg_temp.reading_time_add ('restore-delta', 41, 33, 497010)), response ->> 'nextCursor');
+  perform
+    pg_temp.assert_true (response #>> '{results,0,status}' = 'applied'
+      and response #>> '{results,1,status}' = 'ignored'
+      and response #>> '{results,2,status}' = 'ignored'
+      and response #>> '{results,3,status}' = 'applied'
+      and response #>> '{results,1,current,action}' = 'delete'
+      and response #>> '{changes,0,action}' = 'upsert'
+      and response #>> '{changes,0,datetime}' = '41'
+      and response #>> '{changes,0,payload,duration}' = '33', 'readingTime delta respects tombstones and newer delta restores from 0');
+  response := pg_temp.pull (jsonb_build_array(pg_temp.reading_time_upsert ('near-max', 50, 9007199254740986, 497010), pg_temp.reading_time_add ('overflow-add', 51, 100, 497010)), response ->> 'nextCursor');
+  perform
+    pg_temp.assert_true (response #>> '{changes,0,payload,duration}' = '9007199254740991', 'readingTime delta saturates at MAX_SAFE_INTEGER');
+  -- Validation of readingTime key, payload, and action shapes.
+  invalid := jsonb_build_array(jsonb_set(base, '{key,hour}', '-1'), jsonb_set(base, '{key,hour}', '1.5'), jsonb_set(base, '{key,hour}', '"497000"'), jsonb_set(base, '{key,hour}', '9007199254740992'), base #- '{key,hour}', jsonb_set(base, '{key,extra}', 'true'), jsonb_set(base, '{payload,duration}', '-1'), jsonb_set(base, '{payload,duration}', '12.5'), jsonb_set(base, '{payload,duration}', '"60"'), jsonb_set(base, '{payload,duration}', '9007199254740992'), jsonb_set(base, '{payload}', '{}'), jsonb_set(base, '{payload,extra}', '1'), pg_temp.reading_time_add ('bad-add', 1, -5), pg_temp.reading_time_delete ('bad-del', 1) || '{"payload":{"duration":10}}', base || '{"action":"clear"}', pg_temp.progress ('bad-progress-add', 1) || '{"action":"add"}');
+  cursor := response ->> 'nextCursor';
+  response := pg_temp.pull (invalid, cursor);
+  for entry in
+  select
+    value
+  from
+    jsonb_array_elements(response -> 'results')
+    loop
+      perform
+        pg_temp.assert_true (entry ->> 'status' = 'invalid', 'readingTime rejects invalid mutation: ' || entry::text);
+    end loop;
+  perform
+    pg_temp.assert_true (response -> 'changes' = '[]'::jsonb, 'invalid readingTime mutations make no changes');
+  response := pg_temp.pull (jsonb_build_array(pg_temp.reading_time_upsert ('zero-upsert', 1, 0, 0), pg_temp.reading_time_add ('zero-add', 2, 0, 0)), cursor);
+  perform
+    pg_temp.assert_true (response #>> '{results,0,status}' = 'applied'
+      and response #>> '{results,1,status}' = 'applied'
+      and response #>> '{changes,0,key,hour}' = '0'
+      and response #>> '{changes,0,payload,duration}' = '0', 'readingTime zero bounds accepted');
+end
+$$;
+-- readingTime clear removes old entries, rejects late upserts/adds, preserves newer rows, and stays independent from progress clear.
+select
+  set_config('request.jwt.claim.sub', '00000000-0000-4000-8000-000000000009', true);
+do $$
+declare
+  response jsonb;
+begin
+  perform
+    pg_temp.pull (jsonb_build_array(pg_temp.progress ('progress', 5), pg_temp.reading_time_upsert ('old', 5, 120, 497000), pg_temp.reading_time_upsert ('future', 20, 60, 497001, 'manga-2')));
+  response := pg_temp.pull (jsonb_build_array(pg_temp.reading_time_clear ('clear', 10)));
+  perform
+    pg_temp.assert_true (response #>> '{results,0,status}' = 'applied'
+      and response #>> '{results,0,revision}' = '4'
+      and jsonb_array_length(response -> 'changes') = 3
+      and response #>> '{changes,0,type}' = 'progress'
+      and response #>> '{changes,1,type}' = 'readingTime'
+      and response #>> '{changes,1,action}' = 'upsert'
+      and response #>> '{changes,2,type}' = 'readingTime'
+      and response #>> '{changes,2,action}' = 'clear', 'readingTime clear removes old rows and preserves progress and future readingTime');
+  response := pg_temp.pull (jsonb_build_array(pg_temp.reading_time_upsert ('late-upsert', 5, 30, 497002, 'manga-3'), pg_temp.reading_time_upsert ('equal-upsert', 10, 30, 497000), pg_temp.reading_time_add ('late-add', 5, 15, 497002, 'manga-3'), pg_temp.reading_time_add ('equal-add', 10, 15, 497000), pg_temp.reading_time_clear ('stale-clear', 9), pg_temp.reading_time_clear ('dup-clear', 10)));
+  perform
+    pg_temp.assert_true (not exists (
+        select
+        from jsonb_array_elements(response -> 'results') r
+      where
+        r ->> 'status' <> 'ignored')
+      and response #> '{results,2,current}' = '{"type":"readingTime","action":"delete","key":{"pluginId":"source","mangaId":"manga-3","hour":497002},"datetime":10,"revision":"4"}'::jsonb
+      and not (response #> '{results,4}' ? 'current')
+      and not (response #> '{results,5}' ? 'current'), 'readingTime clear rejects stale upserts, adds, and clears');
+  response := pg_temp.pull (jsonb_build_array(pg_temp.reading_time_add ('pre-clear-add-future', 8, 40, 497001, 'manga-2'), pg_temp.reading_time_add ('at-clear-add-future', 10, 40, 497001, 'manga-2'), pg_temp.reading_time_add ('post-clear-add-future', 15, 40, 497001, 'manga-2'), pg_temp.reading_time_add ('restore-add', 11, 25, 497000)));
+  perform
+    pg_temp.assert_true (response #>> '{results,0,status}' = 'ignored'
+      and response #>> '{results,1,status}' = 'ignored'
+      and response #>> '{results,2,status}' = 'applied'
+      and response #>> '{results,3,status}' = 'applied'
+      and response #> '{results,0,current}' = '{"type":"readingTime","action":"upsert","revision":"3","datetime":20,"key":{"pluginId":"source","mangaId":"manga-2","hour":497001},"payload":{"duration":60}}'::jsonb
+      and response #>> '{changes,2,revision}' = '5'
+      and response #>> '{changes,2,datetime}' = '20'
+      and response #>> '{changes,2,payload,duration}' = '100'
+      and response #>> '{changes,3,revision}' = '6'
+      and response #>> '{changes,3,datetime}' = '11'
+      and response #>> '{changes,3,payload,duration}' = '25', 'pre-clear adds against future row are ignored; post-clear adds accumulate or restore');
+  perform
+    pg_temp.pull (jsonb_build_array('{"operationId":"clear-progress","type":"progress","action":"clear","datetime":30}'::jsonb, pg_temp.reading_time_clear ('new-clear', 30)));
+  response := pg_temp.pull ();
+  perform
+    pg_temp.assert_true (jsonb_array_length(response -> 'changes') = 2
+      and response #>> '{changes,0,type}' = 'progress'
+      and response #>> '{changes,0,action}' = 'clear'
+      and response #>> '{changes,0,revision}' = '7'
+      and response #>> '{changes,1,type}' = 'readingTime'
+      and response #>> '{changes,1,action}' = 'clear'
+      and response #>> '{changes,1,revision}' = '8', 'progress clear and readingTime clear are independent');
+end
+$$;
 -- A full-sized mixed batch exercises all entity types and multiple pull pages.
 set local role authenticated;
 select
@@ -624,7 +815,7 @@ declare
 begin
   select
     jsonb_agg(
-      case n % 5
+      case n % 6
       when 0 then
         jsonb_build_object('operationId', n::text, 'type', 'plugin', 'action', 'upsert', 'datetime', 1000 + n, 'key', jsonb_build_object('pluginId', 'bulk-' || n), 'payload', jsonb_build_object('url', 'https://example.com/' || n, 'type', 'js'))
       when 1 then
@@ -633,6 +824,8 @@ begin
         jsonb_build_object('operationId', n::text, 'type', 'browsableplugin', 'action', 'upsert', 'datetime', 1000 + n, 'key', jsonb_build_object('pluginId', 'bulk-' || n), 'payload', jsonb_build_object('data', 'feed-' || n, 'type', 'custom'))
       when 3 then
         jsonb_build_object('operationId', n::text, 'type', 'collection', 'action', 'upsert', 'datetime', 1000 + n, 'key', jsonb_build_object('id', 'bulk-' || n), 'payload', jsonb_build_object('name', 'Bulk collection ' || n, 'icon', ''))
+      when 4 then
+        pg_temp.reading_time_upsert (n::text, 1000 + n, n, n, 'bulk-' || n)
       else
         pg_temp.progress (n::text, 1000 + n, 'bulk-' || n)
       end order by n)
