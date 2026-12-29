@@ -1,10 +1,9 @@
--- Allow optional collection metadata fields and add color and isPrivate.
 create or replace function private.sync_valid_mutation (value jsonb)
   returns boolean
   language plpgsql
   immutable
-  set search_path = ''
-  as $$
+  set search_path to ''
+  as $function$
 declare
   kind text := value ->> 'type';
   action text := value ->> 'action';
@@ -12,37 +11,43 @@ declare
   payload jsonb := value -> 'payload';
   key_fields text[];
 begin
-  if not coalesce(private.sync_string (value -> 'operationId', 128) and private.sync_integer (value -> 'datetime') and kind in ('plugin', 'browsableplugin', 'collection', 'savedManga', 'progress'), false) then
+  if not coalesce(private.sync_string (value -> 'operationId', 128) and private.sync_integer (value -> 'datetime') and kind in ('plugin', 'browsableplugin', 'collection', 'savedManga', 'progress', 'readingTime'), false) then
     return false;
   end if;
   if action = 'clear' then
-    return kind = 'progress'
+    return kind in ('progress', 'readingTime')
       and private.sync_object (value, array['operationId', 'type', 'action', 'datetime']);
   end if;
-  if action is null or action not in ('upsert', 'delete') then
+  if action is null or action not in ('upsert', 'delete', 'add') or (action = 'add' and kind <> 'readingTime') then
     return false;
   end if;
-  if not private.sync_object (value, array['operationId', 'type', 'action', 'datetime', 'key'] || case when action = 'upsert' then
+  if not private.sync_object (value, array['operationId', 'type', 'action', 'datetime', 'key'] || case when action in ('upsert', 'add') then
       array['payload']
     else
       '{}'::text[]
     end) then
     return false;
   end if;
-  key_fields := case when kind = 'collection' then
-    array['id']
-  when kind in ('plugin', 'browsableplugin') then
-    array['pluginId']
+  if kind = 'readingTime' then
+    if not private.sync_object (key, array['pluginId', 'mangaId', 'hour']) or not private.sync_string (key -> 'pluginId', 512) or not private.sync_string (key -> 'mangaId', 512) or not private.sync_integer (key -> 'hour') then
+      return false;
+    end if;
   else
-    array['pluginId', 'mangaId']
-  end;
-  if not private.sync_object (key, key_fields) or exists (
-    select
-    from
-      unnest(key_fields) as field (name)
-  where
-    not private.sync_string (key -> field.name, 512)) then
-    return false;
+    key_fields := case when kind = 'collection' then
+      array['id']
+    when kind in ('plugin', 'browsableplugin') then
+      array['pluginId']
+    else
+      array['pluginId', 'mangaId']
+    end;
+    if not private.sync_object (key, key_fields) or exists (
+      select
+      from
+        unnest(key_fields) as field (name)
+    where
+      not private.sync_string (key -> field.name, 512)) then
+      return false;
+    end if;
   end if;
   if action = 'delete' then
     return true;
@@ -74,12 +79,19 @@ begin
     and (not (payload ? 'collectionId')
       or payload -> 'collectionId' = 'null'::jsonb
       or private.sync_string (payload -> 'collectionId', 512));
+  when 'readingTime' then
+    return private.sync_object (payload, array['duration'])
+    and private.sync_integer (payload -> 'duration');
   else
-    return private.sync_object (payload, array['chapterId', 'chapterTitle', 'page'])
+    return private.sync_object (payload, array['chapterId', 'chapterTitle', 'page', 'percentage'])
     and private.sync_string (payload -> 'chapterId', 512)
     and (payload -> 'chapterTitle' = 'null'::jsonb
       or private.sync_string (payload -> 'chapterTitle', 1024, 0))
-    and private.sync_integer (payload -> 'page');
+    and private.sync_integer (payload -> 'page')
+    and jsonb_typeof(payload -> 'percentage') = 'number'
+    and (payload ->> 'percentage')::numeric between 0 and 1;
   end case;
 end;
-$$;
+$function$;
+
+revoke all on function "private"."sync_valid_mutation" (jsonb) from PUBLIC;

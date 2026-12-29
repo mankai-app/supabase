@@ -23,12 +23,12 @@ begin
   end if;
 end;
 $$;
-create function pg_temp.progress (id text, timestamp_ms bigint, manga text default 'manga')
+create function pg_temp.progress (id text, timestamp_ms bigint, manga text default 'manga', percentage numeric default 0)
   returns jsonb
   language sql
   as $$
   select
-    jsonb_build_object('operationId', id, 'type', 'progress', 'action', 'upsert', 'datetime', timestamp_ms, 'key', jsonb_build_object('pluginId', 'source', 'mangaId', manga), 'payload', jsonb_build_object('chapterId', 'chapter', 'chapterTitle', null, 'page', timestamp_ms));
+    jsonb_build_object('operationId', id, 'type', 'progress', 'action', 'upsert', 'datetime', timestamp_ms, 'key', jsonb_build_object('pluginId', 'source', 'mangaId', manga), 'payload', jsonb_build_object('chapterId', 'chapter', 'chapterTitle', null, 'page', timestamp_ms, 'percentage', percentage));
 $$;
 create function pg_temp.reading_time_upsert (id text, timestamp_ms bigint, duration bigint, hour_val bigint default 497000, manga text default 'manga')
   returns jsonb
@@ -457,7 +457,7 @@ begin
       and response #>> '{results,1,status}' = 'applied', 'empty titles accepted');
 end
 $$;
--- Progress supports optional percentage between 0 and 1, defaulting omitted values to null.
+-- Progress requires percentage between 0 and 1.
 do $$
 declare
   response jsonb;
@@ -467,7 +467,7 @@ declare
   entry jsonb;
 begin
   cursor := pg_temp.pull () ->> 'nextCursor';
-  invalid := jsonb_build_array(jsonb_set(base, '{payload,percentage}', '-0.01'), jsonb_set(base, '{payload,percentage}', '1.01'), jsonb_set(base, '{payload,percentage}', '"0.5"'), jsonb_set(base, '{payload,percentage}', 'true'), jsonb_set(base, '{payload,percentage}', '{}'), jsonb_set(base, '{payload,percentage}', '[]'), jsonb_set(jsonb_set(base, '{payload,percentage}', '0.5'), '{payload,extra}', '1'));
+  invalid := jsonb_build_array(base #- '{payload,percentage}', jsonb_set(base, '{payload,percentage}', 'null'), jsonb_set(base, '{payload,percentage}', '-0.01'), jsonb_set(base, '{payload,percentage}', '1.01'), jsonb_set(base, '{payload,percentage}', '"0.5"'), jsonb_set(base, '{payload,percentage}', 'true'), jsonb_set(base, '{payload,percentage}', '{}'), jsonb_set(base, '{payload,percentage}', '[]'), jsonb_set(jsonb_set(base, '{payload,percentage}', '0.5'), '{payload,extra}', '1'));
   response := pg_temp.pull (invalid, cursor);
   for entry in
   select
@@ -480,25 +480,16 @@ begin
     end loop;
   perform
     pg_temp.assert_true (response -> 'changes' = '[]'::jsonb, 'invalid progress percentage makes no changes');
-  response := pg_temp.pull (jsonb_build_array(pg_temp.progress ('omitted', 20, 'percentage')), cursor);
+  response := pg_temp.pull (jsonb_build_array(pg_temp.progress ('zero', 20, 'percentage', 0)), cursor);
   perform
     pg_temp.assert_true (response #>> '{results,0,status}' = 'applied'
-      and response #> '{changes,0,payload}' = '{"chapterId":"chapter","chapterTitle":null,"page":20,"percentage":null}'::jsonb, 'omitted progress percentage defaults to null');
-  response := pg_temp.pull (jsonb_build_array(jsonb_set(pg_temp.progress ('zero', 21, 'percentage'), '{payload,percentage}', '0')), response ->> 'nextCursor');
-  perform
-    pg_temp.assert_true (response #> '{changes,0,payload,percentage}' = '0'::jsonb, 'progress percentage zero accepted');
-  response := pg_temp.pull (jsonb_build_array(jsonb_set(pg_temp.progress ('mid', 22, 'percentage'), '{payload,percentage}', '0.425')), response ->> 'nextCursor');
+      and response #> '{changes,0,payload}' = '{"chapterId":"chapter","chapterTitle":null,"page":20,"percentage":0}'::jsonb, 'progress percentage zero accepted');
+  response := pg_temp.pull (jsonb_build_array(pg_temp.progress ('mid', 21, 'percentage', 0.425)), response ->> 'nextCursor');
   perform
     pg_temp.assert_true (response #> '{changes,0,payload,percentage}' = '0.425'::jsonb, 'progress percentage fractional value accepted');
-  response := pg_temp.pull (jsonb_build_array(jsonb_set(pg_temp.progress ('full', 23, 'percentage'), '{payload,percentage}', '1')), response ->> 'nextCursor');
+  response := pg_temp.pull (jsonb_build_array(pg_temp.progress ('full', 22, 'percentage', 1)), response ->> 'nextCursor');
   perform
     pg_temp.assert_true (response #> '{changes,0,payload,percentage}' = '1'::jsonb, 'progress percentage one accepted');
-  response := pg_temp.pull (jsonb_build_array(jsonb_set(pg_temp.progress ('cleared', 24, 'percentage'), '{payload,percentage}', 'null')), response ->> 'nextCursor');
-  perform
-    pg_temp.assert_true (response #> '{changes,0,payload,percentage}' = 'null'::jsonb, 'progress percentage explicit null clears value');
-  response := pg_temp.pull (jsonb_build_array(jsonb_set(pg_temp.progress ('with-pct', 25, 'percentage'), '{payload,percentage}', '0.75'), pg_temp.progress ('implicit', 26, 'percentage')), response ->> 'nextCursor');
-  perform
-    pg_temp.assert_true (response #> '{changes,0,payload,percentage}' = 'null'::jsonb, 'omitted progress percentage clears previous percentage');
 end
 $$;
 -- Collections have account-wide keys. Saved manga can refer to them and emit null when ungrouped.

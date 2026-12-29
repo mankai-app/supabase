@@ -1,32 +1,9 @@
--- Include readingTime hour in key_hash so sync_items keeps (user_id, type, key_hash) as its primary key.
-create function private.sync_key_hash (plugin_id text, item_id text, hour bigint)
-  returns bytea
-  language sql
-  immutable strict
-  set search_path = ''
-  as $$
-  select
-    case when hour < 0 then
-      private.sync_key_hash (plugin_id, item_id)
-    else
-      extensions.digest(octet_length(plugin_id)::text || ':' || plugin_id || octet_length(item_id)::text || ':' || item_id || hour::text, 'sha256')
-    end;
-$$;
-
-revoke all on function private.sync_key_hash (text, text, bigint) from public, anon, authenticated, service_role;
-
-alter table private.sync_items
-  drop constraint sync_items_pkey,
-  drop column key_hash,
-  add column key_hash bytea generated always as (private.sync_key_hash (plugin_id, item_id, hour)) stored,
-  add primary key (user_id, type, key_hash);
-
 create or replace function private.sync (request jsonb)
   returns jsonb
   language plpgsql
   security definer
-  set search_path = ''
-  as $$
+  set search_path to ''
+  as $function$
 declare
   owner_id uuid := auth.uid ();
   account private.sync_accounts%rowtype;
@@ -303,4 +280,8 @@ where
   expected_signature := encode(extensions.hmac(convert_to('sync:v3:' || owner_id::text || ':' || next_revision::text, 'UTF8'), account.cursor_secret, 'sha256'), 'hex');
   return jsonb_build_object('results', results, 'changes', changes, 'nextCursor', next_revision::text || '.' || expected_signature, 'hasMore', more);
 end;
-$$;
+$function$;
+
+revoke all on function "private"."sync" (jsonb) from PUBLIC;
+
+grant execute on function "private"."sync" (jsonb) to "authenticated";

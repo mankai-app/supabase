@@ -9,17 +9,22 @@ if (mode !== "--write" && mode !== "--check") {
   process.exit(1);
 }
 
-const files = filenames.length
-  ? filenames
-  : execFileSync(
-      "git",
-      ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-      {
-        encoding: "utf8",
-      },
-    )
-      .split("\0")
-      .filter((file) => file.endsWith(".sql") && existsSync(file));
+const isIgnored = (file) =>
+  /(?:^|[\\/])supabase[\\/]migrations[\\/]/.test(file);
+
+const files = (
+  filenames.length
+    ? filenames
+    : execFileSync(
+        "git",
+        ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+        {
+          encoding: "utf8",
+        },
+      )
+        .split("\0")
+        .filter((file) => file.endsWith(".sql") && existsSync(file))
+).filter((file) => !isIgnored(file));
 
 const options = ["--no-rcfile", "--spaces", "2", "--keyword-case", "1"];
 
