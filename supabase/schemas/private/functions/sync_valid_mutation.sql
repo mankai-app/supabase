@@ -83,13 +83,14 @@ begin
     return private.sync_object (payload, array['duration'])
     and private.sync_integer (payload -> 'duration');
   else
-    return private.sync_object (payload, array['chapterId', 'chapterTitle', 'page', 'percentage'])
+    return private.sync_object (payload, array['chapterId', 'chapterTitle', 'chapterIndex', 'chapterCount', 'page', 'pageCount'])
     and private.sync_string (payload -> 'chapterId', 512)
     and (payload -> 'chapterTitle' = 'null'::jsonb
       or private.sync_string (payload -> 'chapterTitle', 1024, 0))
+    and private.sync_integer (payload -> 'chapterIndex')
+    and private.sync_integer (payload -> 'chapterCount')
     and private.sync_integer (payload -> 'page')
-    and jsonb_typeof(payload -> 'percentage') = 'number'
-    and (payload ->> 'percentage')::numeric between 0 and 1;
+    and private.sync_integer (payload -> 'pageCount');
   end case;
 end;
 $function$;
