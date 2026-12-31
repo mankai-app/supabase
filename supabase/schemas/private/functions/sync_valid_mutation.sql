@@ -63,7 +63,7 @@ begin
     and private.sync_string (payload -> 'type', 64, 0)
     and private.sync_string (payload -> 'data', 16384, 0);
   when 'collection' then
-    return private.sync_object (payload, '{}'::text[], array['name', 'icon', 'color', 'isPrivate'])
+    return private.sync_object (payload, array['order'], array['name', 'icon', 'color', 'isPrivate'])
     and (not (payload ? 'name')
       or private.sync_string (payload -> 'name', 1024, 0))
     and (not (payload ? 'icon')
@@ -71,10 +71,12 @@ begin
     and (not (payload ? 'color')
       or private.sync_string (payload -> 'color', 64, 0))
     and (not (payload ? 'isPrivate')
-      or jsonb_typeof(payload -> 'isPrivate') = 'boolean');
+      or jsonb_typeof(payload -> 'isPrivate') = 'boolean')
+    and private.sync_integer (payload -> 'order');
   when 'savedManga' then
-    return private.sync_object (payload, array['updates', 'latestChapter'], array['collectionId'])
+    return private.sync_object (payload, array['updates', 'updatesDatetime', 'latestChapter'], array['collectionId'])
     and jsonb_typeof(payload -> 'updates') = 'boolean'
+    and private.sync_integer (payload -> 'updatesDatetime')
     and private.sync_valid_chapter (payload -> 'latestChapter')
     and (not (payload ? 'collectionId')
       or payload -> 'collectionId' = 'null'::jsonb
@@ -83,14 +85,15 @@ begin
     return private.sync_object (payload, array['duration'])
     and private.sync_integer (payload -> 'duration');
   else
-    return private.sync_object (payload, array['chapterId', 'chapterTitle', 'chapterIndex', 'chapterCount', 'page', 'pageCount'])
+    return private.sync_object (payload, array['chapterId', 'chapterTitle', 'chapterIndex', 'chapterCount', 'page', 'pageCount', 'recordedDatetime'])
     and private.sync_string (payload -> 'chapterId', 512)
     and (payload -> 'chapterTitle' = 'null'::jsonb
       or private.sync_string (payload -> 'chapterTitle', 1024, 0))
     and private.sync_integer (payload -> 'chapterIndex')
     and private.sync_integer (payload -> 'chapterCount')
     and private.sync_integer (payload -> 'page')
-    and private.sync_integer (payload -> 'pageCount');
+    and private.sync_integer (payload -> 'pageCount')
+    and private.sync_integer (payload -> 'recordedDatetime');
   end case;
 end;
 $function$;

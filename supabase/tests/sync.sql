@@ -23,12 +23,12 @@ begin
   end if;
 end;
 $$;
-create function pg_temp.progress (id text, timestamp_ms bigint, manga text default 'manga', chapter_index bigint default 0, chapter_count bigint default 0, page_count bigint default 0)
+create function pg_temp.progress (id text, timestamp_ms bigint, manga text default 'manga', chapter_index bigint default 0, chapter_count bigint default 0, page_count bigint default 0, recorded_datetime bigint default null)
   returns jsonb
   language sql
   as $$
   select
-    jsonb_build_object('operationId', id, 'type', 'progress', 'action', 'upsert', 'datetime', timestamp_ms, 'key', jsonb_build_object('pluginId', 'source', 'mangaId', manga), 'payload', jsonb_build_object('chapterId', 'chapter', 'chapterTitle', null, 'chapterIndex', chapter_index, 'chapterCount', chapter_count, 'page', timestamp_ms, 'pageCount', page_count));
+    jsonb_build_object('operationId', id, 'type', 'progress', 'action', 'upsert', 'datetime', timestamp_ms, 'key', jsonb_build_object('pluginId', 'source', 'mangaId', manga), 'payload', jsonb_build_object('chapterId', 'chapter', 'chapterTitle', null, 'chapterIndex', chapter_index, 'chapterCount', chapter_count, 'page', timestamp_ms, 'pageCount', page_count, 'recordedDatetime', coalesce(recorded_datetime, timestamp_ms)));
 $$;
 create function pg_temp.reading_time_upsert (id text, timestamp_ms bigint, duration bigint, hour_val bigint default 497000, manga text default 'manga')
   returns jsonb
@@ -168,7 +168,7 @@ declare
   response jsonb;
   clear jsonb := '{"operationId":"clear","type":"progress","action":"clear","datetime":10}';
   plugin jsonb := '{"operationId":"plugin","type":"plugin","action":"upsert","datetime":1,"key":{"pluginId":"source"},"payload":{"url":"https://example.com/plugin","type":"js"}}';
-  saved_manga jsonb := '{"operationId":"saved_manga","type":"savedManga","action":"upsert","datetime":1,"key":{"pluginId":"source","mangaId":"manga"},"payload":{"updates":true,"latestChapter":{"id":"chapter","title":"Chapter one","locked":false}}}';
+  saved_manga jsonb := '{"operationId":"saved_manga","type":"savedManga","action":"upsert","datetime":1,"key":{"pluginId":"source","mangaId":"manga"},"payload":{"updates":true,"updatesDatetime":1,"latestChapter":{"id":"chapter","title":"Chapter one","locked":false}}}';
 begin
   response := pg_temp.pull (jsonb_build_array(plugin, saved_manga, pg_temp.progress ('old', 5), pg_temp.progress ('future', 20, 'future'), clear, pg_temp.progress ('late', 8, 'unseen'), pg_temp.progress ('restore', 11)));
   perform
@@ -241,7 +241,7 @@ declare
   valid jsonb := pg_temp.progress ('valid', 0);
   entry jsonb;
 begin
-  invalid := jsonb_build_array(null, true, '[]'::jsonb, '{}'::jsonb, valid || '{"datetime":-1}', valid || '{"datetime":0.5}', valid || '{"datetime":9007199254740992}', valid || '{"datetime":"123"}', valid || '{"datetime":null}', valid || '{"type":"unknown"}', valid || '{"extra":true}', valid || '{"payload":{"chapterId":"chapter","chapterTitle":null,"page":-1}}', valid || '{"payload":{"chapterId":"chapter","chapterTitle":null,"page":0.5}}', valid || '{"payload":{"chapterId":"chapter","page":0}}', valid || '{"key":{"pluginId":"","mangaId":"manga"}}', '{"operationId":"bad-clear","type":"progress","action":"clear","datetime":0,"key":{}}', '{"operationId":"bad-url","type":"plugin","action":"upsert","datetime":0,"key":{"pluginId":"source"},"payload":{"url":"invalid","type":"js"}}', '{"operationId":"bad-saved_manga","type":"savedManga","action":"upsert","datetime":0,"key":{"pluginId":"source","mangaId":"manga"},"payload":{"updates":true,"latestChapter":{"id":"c","title":null}}}', '{"operationId":"bad-saved_manga","type":"savedManga","action":"upsert","datetime":0,"key":{"pluginId":"source","mangaId":"manga"},"payload":{"updates":true,"latestChapter":{"id":"c","locked":"false"}}}');
+  invalid := jsonb_build_array(null, true, '[]'::jsonb, '{}'::jsonb, valid || '{"datetime":-1}', valid || '{"datetime":0.5}', valid || '{"datetime":9007199254740992}', valid || '{"datetime":"123"}', valid || '{"datetime":null}', valid || '{"type":"unknown"}', valid || '{"extra":true}', valid || '{"payload":{"chapterId":"chapter","chapterTitle":null,"page":-1}}', valid || '{"payload":{"chapterId":"chapter","chapterTitle":null,"page":0.5}}', valid || '{"payload":{"chapterId":"chapter","page":0}}', valid || '{"key":{"pluginId":"","mangaId":"manga"}}', '{"operationId":"bad-clear","type":"progress","action":"clear","datetime":0,"key":{}}', '{"operationId":"bad-url","type":"plugin","action":"upsert","datetime":0,"key":{"pluginId":"source"},"payload":{"url":"invalid","type":"js"}}', '{"operationId":"bad-saved_manga","type":"savedManga","action":"upsert","datetime":0,"key":{"pluginId":"source","mangaId":"manga"},"payload":{"updates":true,"updatesDatetime":0,"latestChapter":{"id":"c","title":null}}}', '{"operationId":"bad-saved_manga","type":"savedManga","action":"upsert","datetime":0,"key":{"pluginId":"source","mangaId":"manga"},"payload":{"updates":true,"updatesDatetime":0,"latestChapter":{"id":"c","locked":"false"}}}');
   response := pg_temp.pull (invalid || jsonb_build_array(valid));
   for entry in
   select
@@ -412,7 +412,7 @@ declare
   mutation jsonb;
 begin
   mutation := '{"operationId":"plugin","type":"plugin","action":"upsert","datetime":1,"key":{"pluginId":"source"},"payload":{"url":"https://example.com/plugin","type":"js"}}';
-  response := pg_temp.pull (jsonb_build_array(mutation, mutation || '{"operationId":"browsable","type":"browsableplugin","payload":{"data":"custom feed","type":"custom"}}', pg_temp.progress ('progress', 1), '{"operationId":"saved_manga","type":"savedManga","action":"upsert","datetime":1,"key":{"pluginId":"source","mangaId":"manga"},"payload":{"updates":true,"latestChapter":{"id":"chapter"}}}'::jsonb), null, 1);
+  response := pg_temp.pull (jsonb_build_array(mutation, mutation || '{"operationId":"browsable","type":"browsableplugin","payload":{"data":"custom feed","type":"custom"}}', pg_temp.progress ('progress', 1), '{"operationId":"saved_manga","type":"savedManga","action":"upsert","datetime":1,"key":{"pluginId":"source","mangaId":"manga"},"payload":{"updates":true,"updatesDatetime":1,"latestChapter":{"id":"chapter"}}}'::jsonb), null, 1);
   foreach kind in array array['plugin', 'browsableplugin', 'progress', 'savedManga'] loop
     perform
       pg_temp.assert_true (jsonb_array_length(response -> 'changes') = 1
@@ -443,7 +443,7 @@ declare
   saved_manga jsonb;
   progress jsonb;
 begin
-  saved_manga := '{"operationId":"title","type":"savedManga","action":"upsert","datetime":10,"key":{"pluginId":"source","mangaId":"title"},"payload":{"updates":true,"latestChapter":{"id":"chapter"}}}';
+  saved_manga := '{"operationId":"title","type":"savedManga","action":"upsert","datetime":10,"key":{"pluginId":"source","mangaId":"title"},"payload":{"updates":true,"updatesDatetime":10,"latestChapter":{"id":"chapter"}}}';
   progress := pg_temp.progress ('title', 10, 'title');
   response := pg_temp.pull (jsonb_build_array(jsonb_set(saved_manga, '{payload,latestChapter,title}', to_jsonb (repeat('x', 1025))), jsonb_set(progress, '{payload,chapterTitle}', to_jsonb (repeat('x', 1025))), jsonb_set(saved_manga, '{payload,latestChapter,title}', to_jsonb (repeat('x', 1024))), jsonb_set(progress, '{payload,chapterTitle}', to_jsonb (repeat('x', 1024)))));
   perform
@@ -457,17 +457,17 @@ begin
       and response #>> '{results,1,status}' = 'applied', 'empty titles accepted');
 end
 $$;
--- Progress requires chapterIndex, chapterCount, and pageCount non-negative safe integers.
+-- Progress requires chapterIndex, chapterCount, pageCount, and recordedDatetime non-negative safe integers.
 do $$
 declare
   response jsonb;
   cursor text;
-  base jsonb := pg_temp.progress ('counts', 20, 'counts', 0, 10, 20);
+  base jsonb := pg_temp.progress ('counts', 20, 'counts', 0, 10, 20, 20);
   invalid jsonb;
   entry jsonb;
 begin
   cursor := pg_temp.pull () ->> 'nextCursor';
-  invalid := jsonb_build_array(base #- '{payload,chapterIndex}', base #- '{payload,chapterCount}', base #- '{payload,pageCount}', jsonb_set(base, '{payload,chapterIndex}', 'null'), jsonb_set(base, '{payload,chapterCount}', 'null'), jsonb_set(base, '{payload,pageCount}', 'null'), jsonb_set(base, '{payload,chapterIndex}', '-1'), jsonb_set(base, '{payload,chapterCount}', '-1'), jsonb_set(base, '{payload,pageCount}', '-1'), jsonb_set(base, '{payload,chapterIndex}', '1.5'), jsonb_set(base, '{payload,chapterCount}', '1.5'), jsonb_set(base, '{payload,pageCount}', '1.5'), jsonb_set(base, '{payload,pageCount}', '9007199254740992'), jsonb_set(base, '{payload,pageCount}', '"20"'), jsonb_set(base, '{payload,chapterIndex}', 'true'), jsonb_set(base, '{payload,chapterCount}', '{}'), jsonb_set(base, '{payload,pageCount}', '[]'), jsonb_set(base, '{payload,percentage}', '0.5'), jsonb_set(base, '{payload,extra}', '1'));
+  invalid := jsonb_build_array(base #- '{payload,chapterIndex}', base #- '{payload,chapterCount}', base #- '{payload,pageCount}', base #- '{payload,recordedDatetime}', jsonb_set(base, '{payload,chapterIndex}', 'null'), jsonb_set(base, '{payload,chapterCount}', 'null'), jsonb_set(base, '{payload,pageCount}', 'null'), jsonb_set(base, '{payload,recordedDatetime}', 'null'), jsonb_set(base, '{payload,chapterIndex}', '-1'), jsonb_set(base, '{payload,chapterCount}', '-1'), jsonb_set(base, '{payload,pageCount}', '-1'), jsonb_set(base, '{payload,recordedDatetime}', '-1'), jsonb_set(base, '{payload,chapterIndex}', '1.5'), jsonb_set(base, '{payload,chapterCount}', '1.5'), jsonb_set(base, '{payload,pageCount}', '1.5'), jsonb_set(base, '{payload,recordedDatetime}', '1.5'), jsonb_set(base, '{payload,pageCount}', '9007199254740992'), jsonb_set(base, '{payload,recordedDatetime}', '9007199254740992'), jsonb_set(base, '{payload,pageCount}', '"20"'), jsonb_set(base, '{payload,recordedDatetime}', '"20"'), jsonb_set(base, '{payload,chapterIndex}', 'true'), jsonb_set(base, '{payload,recordedDatetime}', 'true'), jsonb_set(base, '{payload,chapterCount}', '{}'), jsonb_set(base, '{payload,recordedDatetime}', '{}'), jsonb_set(base, '{payload,pageCount}', '[]'), jsonb_set(base, '{payload,recordedDatetime}', '[]'), jsonb_set(base, '{payload,percentage}', '0.5'), jsonb_set(base, '{payload,extra}', '1'));
   response := pg_temp.pull (invalid, cursor);
   for entry in
   select
@@ -476,31 +476,31 @@ begin
     jsonb_array_elements(response -> 'results')
     loop
       perform
-        pg_temp.assert_true (entry ->> 'status' = 'invalid', 'progress rejects invalid counts: ' || entry::text);
+        pg_temp.assert_true (entry ->> 'status' = 'invalid', 'progress rejects invalid counts or recordedDatetime: ' || entry::text);
     end loop;
   perform
     pg_temp.assert_true (response -> 'changes' = '[]'::jsonb, 'invalid progress counts make no changes');
-  response := pg_temp.pull (jsonb_build_array(pg_temp.progress ('zero', 20, 'counts', 0, 0, 0)), cursor);
+  response := pg_temp.pull (jsonb_build_array(pg_temp.progress ('zero', 20, 'counts', 0, 0, 0, 0)), cursor);
   perform
     pg_temp.assert_true (response #>> '{results,0,status}' = 'applied'
-      and response #> '{changes,0,payload}' = '{"chapterId":"chapter","chapterTitle":null,"chapterIndex":0,"chapterCount":0,"page":20,"pageCount":0}'::jsonb, 'progress zero counts accepted');
-  response := pg_temp.pull (jsonb_build_array(pg_temp.progress ('mid', 21, 'counts', 12, 100, 24)), response ->> 'nextCursor');
+      and response #> '{changes,0,payload}' = '{"chapterId":"chapter","chapterTitle":null,"chapterIndex":0,"chapterCount":0,"page":20,"pageCount":0,"recordedDatetime":0}'::jsonb, 'progress zero counts and recordedDatetime accepted');
+  response := pg_temp.pull (jsonb_build_array(pg_temp.progress ('mid', 21, 'counts', 12, 100, 24, 15)), response ->> 'nextCursor');
   perform
-    pg_temp.assert_true (response #> '{changes,0,payload}' = '{"chapterId":"chapter","chapterTitle":null,"chapterIndex":12,"chapterCount":100,"page":21,"pageCount":24}'::jsonb, 'progress mid counts accepted');
-  response := pg_temp.pull (jsonb_build_array(pg_temp.progress ('max', 22, 'counts', 9007199254740991, 9007199254740991, 9007199254740991)), response ->> 'nextCursor');
+    pg_temp.assert_true (response #> '{changes,0,payload}' = '{"chapterId":"chapter","chapterTitle":null,"chapterIndex":12,"chapterCount":100,"page":21,"pageCount":24,"recordedDatetime":15}'::jsonb, 'progress mid counts and recordedDatetime accepted');
+  response := pg_temp.pull (jsonb_build_array(pg_temp.progress ('max', 22, 'counts', 9007199254740991, 9007199254740991, 9007199254740991, 9007199254740991)), response ->> 'nextCursor');
   perform
-    pg_temp.assert_true (response #> '{changes,0,payload}' = '{"chapterId":"chapter","chapterTitle":null,"chapterIndex":9007199254740991,"chapterCount":9007199254740991,"page":22,"pageCount":9007199254740991}'::jsonb, 'progress max safe integer counts accepted');
+    pg_temp.assert_true (response #> '{changes,0,payload}' = '{"chapterId":"chapter","chapterTitle":null,"chapterIndex":9007199254740991,"chapterCount":9007199254740991,"page":22,"pageCount":9007199254740991,"recordedDatetime":9007199254740991}'::jsonb, 'progress max safe integer counts and recordedDatetime accepted');
 end
 $$;
 -- Collections have account-wide keys. Saved manga can refer to them and emit null when ungrouped.
 do $$
 declare
   response jsonb;
-  collection jsonb := '{"operationId":"add-collection","type":"collection","action":"upsert","datetime":30,"key":{"id":"favorites"},"payload":{"name":"Favorites","icon":"star","color":"#ff5500","isPrivate":true}}';
-  minimal_collection jsonb := '{"operationId":"minimal-collection","type":"collection","action":"upsert","datetime":30,"key":{"id":"minimal"},"payload":{}}';
-  partial_collection jsonb := jsonb_build_object('operationId', 'partial-collection', 'type', 'collection', 'action', 'upsert', 'datetime', 30, 'key', jsonb_build_object('id', 'partial'), 'payload', jsonb_build_object('color', repeat('x', 64), 'isPrivate', false));
-  empty_color_collection jsonb := '{"operationId":"empty-color-collection","type":"collection","action":"upsert","datetime":30,"key":{"id":"empty-color"},"payload":{"color":""}}';
-  saved jsonb := '{"operationId":"favorite","type":"savedManga","action":"upsert","datetime":30,"key":{"pluginId":"source","mangaId":"favorite"},"payload":{"updates":true,"latestChapter":{"id":"chapter"},"collectionId":"favorites"}}';
+  collection jsonb := '{"operationId":"add-collection","type":"collection","action":"upsert","datetime":30,"key":{"id":"favorites"},"payload":{"name":"Favorites","icon":"star","color":"#ff5500","isPrivate":true,"order":1}}';
+  minimal_collection jsonb := '{"operationId":"minimal-collection","type":"collection","action":"upsert","datetime":30,"key":{"id":"minimal"},"payload":{"order":0}}';
+  partial_collection jsonb := jsonb_build_object('operationId', 'partial-collection', 'type', 'collection', 'action', 'upsert', 'datetime', 30, 'key', jsonb_build_object('id', 'partial'), 'payload', jsonb_build_object('color', repeat('x', 64), 'isPrivate', false, 'order', 42));
+  empty_color_collection jsonb := '{"operationId":"empty-color-collection","type":"collection","action":"upsert","datetime":30,"key":{"id":"empty-color"},"payload":{"color":"","order":9007199254740991}}';
+  saved jsonb := '{"operationId":"favorite","type":"savedManga","action":"upsert","datetime":30,"key":{"pluginId":"source","mangaId":"favorite"},"payload":{"updates":true,"updatesDatetime":30,"latestChapter":{"id":"chapter"},"collectionId":"favorites"}}';
   ungrouped jsonb := saved #- '{payload,collectionId}';
 begin
   response := pg_temp.pull (jsonb_build_array(collection, saved, jsonb_set(ungrouped, '{key,mangaId}', '"ungrouped"'), minimal_collection, partial_collection, empty_color_collection), pg_temp.pull () ->> 'nextCursor');
@@ -509,16 +509,21 @@ begin
       and response #> '{changes,0,payload}' = collection -> 'payload'
       and response #> '{changes,1,payload}' = saved -> 'payload'
       and response #> '{changes,2,payload,collectionId}' = 'null'::jsonb
-      and response #> '{changes,3,payload}' = '{}'::jsonb
+      and response #> '{changes,3,payload}' = '{"order":0}'::jsonb
       and response #> '{changes,4,payload}' = partial_collection -> 'payload'
-      and response #> '{changes,5,payload}' = empty_color_collection -> 'payload', 'collection keys, optional metadata, and saved manga memberships round trip');
-  response := pg_temp.pull (jsonb_build_array(collection || '{"key":{}}', collection || '{"key":{"id":""}}', collection || '{"key":{"id":"favorites","pluginId":"source"}}', collection || '{"payload":null}', jsonb_set(collection, '{payload,extra}', 'true'), jsonb_set(collection, '{payload,name}', 'null'), jsonb_set(collection, '{payload,icon}', 'null'), jsonb_set(collection, '{payload,color}', 'null'), jsonb_set(collection, '{payload,isPrivate}', 'null'), jsonb_set(collection, '{payload,name}', to_jsonb (repeat('x', 1025))), jsonb_set(collection, '{payload,icon}', to_jsonb (repeat('x', 16385))), jsonb_set(collection, '{payload,color}', to_jsonb (repeat('x', 65))), jsonb_set(collection, '{payload,color}', to_jsonb (repeat('🌸', 33))), jsonb_set(collection, '{payload,color}', '123'), jsonb_set(collection, '{payload,isPrivate}', '"true"'), jsonb_set(collection, '{payload,isPrivate}', '1'), jsonb_set(saved, '{payload,collectionId}', '""'), jsonb_set(saved, '{payload,collectionId}', 'true'), jsonb_set(saved, '{payload,collectionId}', to_jsonb (repeat('🌸', 257)))));
+      and response #> '{changes,5,payload}' = empty_color_collection -> 'payload', 'collection keys, required order, optional metadata, and saved manga memberships round trip');
+  response := pg_temp.pull (jsonb_build_array(collection || '{"key":{}}', collection || '{"key":{"id":""}}', collection || '{"key":{"id":"favorites","pluginId":"source"}}', collection || '{"payload":null}', collection #- '{payload,order}', jsonb_set(collection, '{payload,extra}', 'true'), jsonb_set(collection, '{payload,name}', 'null'), jsonb_set(collection, '{payload,icon}', 'null'), jsonb_set(collection, '{payload,color}', 'null'), jsonb_set(collection, '{payload,isPrivate}', 'null'), jsonb_set(collection, '{payload,order}', 'null'), jsonb_set(collection, '{payload,order}', '-1'), jsonb_set(collection, '{payload,order}', '1.5'), jsonb_set(collection, '{payload,order}', '9007199254740992'), jsonb_set(collection, '{payload,order}', '"1"'), jsonb_set(collection, '{payload,order}', 'true'), jsonb_set(collection, '{payload,order}', '{}'), jsonb_set(collection, '{payload,order}', '[]'), jsonb_set(collection, '{payload,name}', to_jsonb (repeat('x', 1025))), jsonb_set(collection, '{payload,icon}', to_jsonb (repeat('x', 16385))), jsonb_set(collection, '{payload,color}', to_jsonb (repeat('x', 65))), jsonb_set(collection, '{payload,color}', to_jsonb (repeat('🌸', 33))), jsonb_set(collection, '{payload,color}', '123'), jsonb_set(collection, '{payload,isPrivate}', '"true"'), jsonb_set(collection, '{payload,isPrivate}', '1'), saved #- '{payload,updatesDatetime}', jsonb_set(saved, '{payload,updatesDatetime}', 'null'), jsonb_set(saved, '{payload,updatesDatetime}', '-1'), jsonb_set(saved, '{payload,updatesDatetime}', '1.5'), jsonb_set(saved, '{payload,updatesDatetime}', '9007199254740992'), jsonb_set(saved, '{payload,updatesDatetime}', '"30"'), jsonb_set(saved, '{payload,updatesDatetime}', 'true'), jsonb_set(saved, '{payload,updatesDatetime}', '{}'), jsonb_set(saved, '{payload,updatesDatetime}', '[]'), jsonb_set(saved, '{payload,collectionId}', '""'), jsonb_set(saved, '{payload,collectionId}', 'true'), jsonb_set(saved, '{payload,collectionId}', to_jsonb (repeat('🌸', 257)))));
   perform
     pg_temp.assert_true (not exists (
         select
         from jsonb_array_elements(response -> 'results') entry
       where
         entry ->> 'status' <> 'invalid'), 'collection keys, optional fields, membership, and string bounds are validated');
+  response := pg_temp.pull (jsonb_build_array(jsonb_set(jsonb_set(saved || '{"datetime":32}', '{key,mangaId}', '"updates-bounds"'), '{payload,updatesDatetime}', '0'), jsonb_set(jsonb_set(saved || '{"datetime":33}', '{key,mangaId}', '"updates-bounds"'), '{payload,updatesDatetime}', '9007199254740991')), pg_temp.pull () ->> 'nextCursor');
+  perform
+    pg_temp.assert_true (response #>> '{results,0,status}' = 'applied'
+      and response #>> '{results,1,status}' = 'applied'
+      and response #>> '{changes,0,payload,updatesDatetime}' = '9007199254740991', 'savedManga updatesDatetime bounds accepted');
   response := pg_temp.pull (jsonb_build_array((collection || '{"action":"delete"}') - 'payload', collection, jsonb_set(ungrouped || '{"datetime":31}', '{payload,collectionId}', 'null'), ungrouped), pg_temp.pull () ->> 'nextCursor');
   perform
     pg_temp.assert_true (response #>> '{changes,0,action}' = 'delete'
@@ -854,11 +859,11 @@ begin
       when 0 then
         jsonb_build_object('operationId', n::text, 'type', 'plugin', 'action', 'upsert', 'datetime', 1000 + n, 'key', jsonb_build_object('pluginId', 'bulk-' || n), 'payload', jsonb_build_object('url', 'https://example.com/' || n, 'type', 'js'))
       when 1 then
-        jsonb_build_object('operationId', n::text, 'type', 'savedManga', 'action', 'upsert', 'datetime', 1000 + n, 'key', jsonb_build_object('pluginId', 'bulk-' || n, 'mangaId', 'manga'), 'payload', jsonb_build_object('updates', true, 'latestChapter', jsonb_build_object('id', n::text)))
+        jsonb_build_object('operationId', n::text, 'type', 'savedManga', 'action', 'upsert', 'datetime', 1000 + n, 'key', jsonb_build_object('pluginId', 'bulk-' || n, 'mangaId', 'manga'), 'payload', jsonb_build_object('updates', true, 'updatesDatetime', 1000 + n, 'latestChapter', jsonb_build_object('id', n::text)))
       when 2 then
         jsonb_build_object('operationId', n::text, 'type', 'browsableplugin', 'action', 'upsert', 'datetime', 1000 + n, 'key', jsonb_build_object('pluginId', 'bulk-' || n), 'payload', jsonb_build_object('data', 'feed-' || n, 'type', 'custom'))
       when 3 then
-        jsonb_build_object('operationId', n::text, 'type', 'collection', 'action', 'upsert', 'datetime', 1000 + n, 'key', jsonb_build_object('id', 'bulk-' || n), 'payload', jsonb_build_object('name', 'Bulk collection ' || n, 'icon', ''))
+        jsonb_build_object('operationId', n::text, 'type', 'collection', 'action', 'upsert', 'datetime', 1000 + n, 'key', jsonb_build_object('id', 'bulk-' || n), 'payload', jsonb_build_object('name', 'Bulk collection ' || n, 'icon', '', 'order', n))
       when 4 then
         pg_temp.reading_time_upsert (n::text, 1000 + n, n, n, 'bulk-' || n)
       else
